@@ -1,5 +1,5 @@
 # Bloom — small hardened static/Express container (runs as non-root, read-only FS).
-FROM node:20-bookworm-slim
+FROM node:24-bookworm-slim
 
 WORKDIR /app
 
