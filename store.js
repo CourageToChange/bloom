@@ -18,9 +18,21 @@ let state = null;
 function loadState() {
   if (state) return state;
   ensureDir();
+  let text = null;
   try {
-    state = Object.assign(defaults(), JSON.parse(fs.readFileSync(FILE, "utf8")));
+    text = fs.readFileSync(FILE, "utf8");
+  } catch (error) {
+    // Only a missing file means a new install. Anything else must stop here: starting empty
+    // would let the next save replace everyone's gallery, progress and invites.
+    if (error.code !== "ENOENT") throw error;
+  }
+  try {
+    state = Object.assign(defaults(), text === null ? {} : JSON.parse(text));
   } catch {
+    // Damaged: keep it for a repair, start fresh, and each device sends its own copy back.
+    const kept = `${FILE}.damaged-${Date.now()}`;
+    fs.renameSync(FILE, kept);
+    console.error(`Bloom's saved data could not be read. Kept as ${kept}`);
     state = defaults();
   }
   // Defensive shape.

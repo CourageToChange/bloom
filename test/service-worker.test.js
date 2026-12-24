@@ -49,14 +49,14 @@ test("activation deletes every cache except the new version", async () => {
     URL,
     self: { location: { origin: "https://bloom.example" },
       clients: { claim: async () => {} }, addEventListener: (name, fn) => { handlers[name] = fn; } },
-    caches: { keys: async () => ["bloom-v29", "unrelated", "bloom-v30"],
+    caches: { keys: async () => ["bloom-v30", "unrelated", "bloom-v31"],
       delete: async (key) => { deleted.push(key); } }
   };
   vm.runInNewContext(source, context);
   let work;
   handlers.activate({ waitUntil(promise) { work = promise; } });
   await work;
-  assert.deepEqual(deleted, ["bloom-v29", "unrelated"]);
+  assert.deepEqual(deleted, ["bloom-v30", "unrelated"]);
 });
 
 test("runtime config loads before the app and the private seed prefix remains bloom-", () => {

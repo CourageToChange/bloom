@@ -54,11 +54,7 @@ development needs no setup.
 
 ## Documentation
 
-- **`PLAN.md`** — architecture, the design evidence, the deploy and backup runbook, the
-  account and invite model, and the roadmap.
-- **`RESEARCH-evidence-based-design-report.pdf`** — the published research on calm,
-  low-pressure interface design that the rules above were drawn from. It is a design
-  reference, not a medical claim.
+- **[`USER-GUIDE.md`](USER-GUIDE.md)**: how every puzzle, setting and the gallery work.
 
 ## Privacy
 

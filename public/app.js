@@ -17,7 +17,8 @@
     archive: "bloom.archive",
     library: "bloom.library",
     favorites: "bloom.favorites",
-    owner: "bloom.stateOwner"
+    owner: "bloom.stateOwner",
+    unsynced: "bloom.unsynced" // favourites or settings changed here that the server has not confirmed
   };
   function load(key, fallback) {
     try { const v = JSON.parse(localStorage.getItem(key)); return v == null ? fallback : v; }
@@ -160,7 +161,7 @@
     const f = getFavorites();
     if (f[key]) delete f[key]; else f[key] = 1;
     save(KEY.favorites, f);
-    pushServerState();
+    pushChoices();
     return !!f[key];
   }
   // Rasterise an artwork's SVG to a high-resolution PNG the player can keep or set as a
@@ -215,7 +216,7 @@
     }
     for (const key of [KEY.progress, KEY.archive, KEY.library, KEY.favorites]) save(key, {});
   }
-  function applyServerState(state, mergeLocal, keepSettings = false) {
+  function applyServerState(state, mergeLocal, keepChoices = false) {
     const local = mergeLocal ? completionState() : null;
     const remote = state || {};
     const progress = Object.assign({}, remote.progress || {});
@@ -226,8 +227,8 @@
     if (local) {
       for (const [key, count] of Object.entries(local.progress)) progress[key] = Math.max(progress[key] || 0, count);
       for (const [key, entry] of Object.entries(local.archive)) if (!archive[key]) archive[key] = entry;
-      // Favourites are a toggle pushed the moment they change, so the server copy is the latest
-      // choice; merging local ones back in would undo an un-favourite made on another device.
+      // Favourites are a toggle, so they are never merged: that would undo an un-favourite made on
+      // another device. The server copy wins, unless this device has a newer choice still to send.
       for (const part of ["counters", "effort"]) {
         for (const [key, count] of Object.entries(local.library[part])) {
           library[part][key] = Math.max(library[part][key] || 0, count);
@@ -237,8 +238,8 @@
     save(KEY.progress, progress);
     save(KEY.archive, archive);
     save(KEY.library, library);
-    save(KEY.favorites, favorites);
-    if (!keepSettings) {
+    if (!keepChoices) {
+      save(KEY.favorites, favorites);
       depth = DEPTHS.some((item) => item.id === remote.depth) ? remote.depth : "standard";
       save(KEY.depth, depth);
       settings = Object.assign({}, settings, remote.sensory || {});
@@ -252,6 +253,7 @@
     const sameOwner = owner === currentUser.email;
     if (!sameOwner) {
       preserveUnownedState(owner);
+      save(KEY.unsynced, false);
       save(KEY.owner, currentUser.email);
       // A returning account can recover its own offline work while restoring.
       const ownBackup = load("bloom.savedState." + currentUser.email, null);
@@ -267,15 +269,20 @@
       if (!r.ok) return;
       const d = await r.json();
       if (d && d.ok) {
-        applyServerState(d.state, sameOwner || !!load("bloom.savedState." + currentUser.email, null));
+        applyServerState(d.state, sameOwner || !!load("bloom.savedState." + currentUser.email, null),
+          sameOwner && load(KEY.unsynced, false));
         // Same-account offline work may be ahead of the server copy.
         if (JSON.stringify(completionState()) !== JSON.stringify({
           progress: (d.state && d.state.progress) || {}, archive: (d.state && d.state.archive) || {},
           library: (d.state && d.state.library) || { counters: {}, effort: {} },
           favorites: (d.state && d.state.favorites) || {}
-        })) pushServerState();
+        }) || load(KEY.unsynced, false)) pushServerState();
       }
     } catch {}
+  }
+  function pushChoices() {
+    save(KEY.unsynced, true);
+    pushServerState();
   }
   function pushServerState() {
     if (!currentUser || load(KEY.owner, null) !== currentUser.email) return;
@@ -301,6 +308,7 @@
           const d = await r.json();
           if (!d || !d.ok || !d.state) break;
           applyServerState(d.state, true, syncPending);
+          if (!syncPending) save(KEY.unsynced, false);
         } catch { break; }
       }
       syncInFlight = false;
@@ -334,6 +342,7 @@
   let playing = false;   // inside the daily puzzle flow
   let replay = false;    // replaying a finished day "just for fun"
   let playIndex = 0;
+  let dayShown = dateKey(); // the page on screen; a set begun before midnight can still be finished
   let libraryFamily = null;
   let libraryPlaying = false;
   let currentUser = null;  // { email, name, isAdmin } when signed in
@@ -367,6 +376,7 @@
       volume.gain.setValueAtTime(0.025, context.currentTime);
       volume.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.12);
       tone.connect(volume); volume.connect(context.destination);
+      tone.onended = () => context.close(); // browsers allow only a few open at once
       tone.start(); tone.stop(context.currentTime + 0.12);
     } catch {}
   }
@@ -378,7 +388,7 @@
     if (!DEPTHS.some((item) => item.id === next)) return;
     depth = next;
     save(KEY.depth, depth);
-    pushServerState();
+    pushChoices();
   }
   function depthPicker(onChange) {
     const wrap = el("div", "depth-picker");
@@ -443,9 +453,13 @@
   }
 
   // ---- Today --------------------------------------------------------------
+  function showCurrentDay() {
+    dayShown = dateKey();
+    topDate.textContent = prettyDate(dayShown);
+  }
   function renderToday() {
     screen.innerHTML = "";
-    const key = dateKey();
+    const key = dayShown;
     const pack = buildPack(key);
     const solved = getSolved(key);
     const total = pack.puzzles.length;
@@ -846,7 +860,7 @@
     screen.innerHTML = "";
     screen.appendChild(el("h1", null, "Settings"));
     const card = el("div", "card");
-    const set = (k, v) => { settings[k] = v; save(KEY.settings, settings); applySettings(); pushServerState(); };
+    const set = (k, v) => { settings[k] = v; save(KEY.settings, settings); applySettings(); pushChoices(); };
     card.appendChild(toggleRow("Calm colour palette", "Uses Bloom's quietest colour balance.", settings.calmPalette, (v) => set("calmPalette", v)));
     card.appendChild(toggleRow("Calm mode (reduced motion)", "Less animation and movement.", settings.reduceMotion, (v) => set("reduceMotion", v)));
     card.appendChild(toggleRow("Dark theme", "Softer in low light.", settings.dark, (v) => set("dark", v)));
@@ -864,8 +878,9 @@
 
     if (currentUser) {
       const acct = el("div", "card");
-      acct.appendChild(el("div", "label", `Signed in as ${currentUser.name}`));
-      acct.appendChild(el("div", "sub muted", currentUser.email));
+      // Text, not markup: the name comes from the Google profile.
+      acct.appendChild(el("div", "label")).textContent = `Signed in as ${currentUser.name}`;
+      acct.appendChild(el("div", "sub muted")).textContent = currentUser.email;
       const out = el("button", "btn secondary", "Sign out");
       out.style.marginTop = "12px";
       out.addEventListener("click", () => window.BloomAuth.logout());
@@ -949,6 +964,7 @@
     render();
   }
   function render() {
+    if (!playing) showCurrentDay();
     if (currentTab === "today") renderToday();
     else if (currentTab === "more") renderMore();
     else if (currentTab === "gallery") renderGallery();
@@ -956,11 +972,16 @@
   }
 
   tabs.forEach((t) => t.addEventListener("click", () => switchTab(t.dataset.tab)));
+  // A home-screen app stays open for days, so yesterday's page was still there in the morning.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || playing || dayShown === dateKey() || document.body.classList.contains("gated")) return;
+    if (currentTab === "today") render(); else showCurrentDay();
+  });
 
   // ---- boot ---------------------------------------------------------------
   (async function boot() {
     applySettings();
-    topDate.textContent = prettyDate(dateKey());
+    showCurrentDay();
 
     try {
       const auth = await window.BloomAuth.getMe();

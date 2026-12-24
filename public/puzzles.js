@@ -125,6 +125,7 @@
 
   // ===== Pattern / rule-discovery puzzle ===================================
   function makePattern(rng) {
+    let grow = 0.5;
     const dimension = pick(rng, ["color", "count", "rotation", "size"]);
     const base = { shape: "circle", color: PALETTE[0], count: 3, rot: 0, size: 1 };
     let rule;
@@ -138,12 +139,18 @@
       const start = 1 + int(rng, 2);
       rule = (step) => ({ ...base, shape: "dots", count: start + step, color: base.color });
     } else if (dimension === "rotation") {
-      base.shape = pick(rng, ["triangle", "square"]);
+      // A turned square looks the same every 90 degrees, so every tile and several answers matched.
+      // The draw stays, to keep the rest of the day's set unchanged.
+      pick(rng, ["triangle", "square"]);
+      base.shape = "triangle";
       const stepDeg = pick(rng, [45, 90]);
       rule = (step) => ({ ...base, rot: (step * stepDeg) % 360 });
     } else {
       base.shape = pick(rng, ["circle", "square"]);
-      rule = (step) => ({ ...base, size: 0.6 + step * 0.5 });
+      // Squares grow in smaller steps: past size 2.5 they fill the tile and all look the same.
+      const first = base.shape === "square" ? 0.1 : 0.6;
+      if (base.shape === "square") grow = 0.4;
+      rule = (step) => ({ ...base, size: first + step * grow });
     }
 
     const shown = [0, 1, 2, 3].map(rule);
@@ -155,7 +162,7 @@
     if (dimension === "color") { for (const col of PALETTE) tryAdd({ ...answer, color: col }); }
     else if (dimension === "count") { for (const d of [-2, -1, 1, 2]) tryAdd({ ...answer, count: Math.max(1, answer.count + d) }); }
     else if (dimension === "rotation") { for (const d of [45, 90, 135, 180]) tryAdd({ ...answer, rot: (answer.rot + d) % 360 }); }
-    else { for (const d of [-0.5, 0.5, 1]) tryAdd({ ...answer, size: Math.max(0.5, answer.size + d) }); }
+    else { for (const d of [-1, 1, 2]) tryAdd({ ...answer, size: answer.size + d * grow }); }
     const choices = shuffle(rng, [answer, ...shuffle(rng, wrongs).slice(0, 3)]);
 
     const hints = [
@@ -218,6 +225,25 @@
   }
 
   // ===== Art assembly (tile-swap restore) =================================
+  // Open sky often fills two or more tiles with exactly the same picture. Gives each tile the
+  // number of the first tile that looks like it, so either one is right in either place.
+  function tileLooks(uri, N, onReady) {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const side = 60;
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = side * N;
+        const c = canvas.getContext("2d");
+        c.drawImage(img, 0, 0, side * N, side * N);
+        const pixels = Array.from({ length: N * N }, (_, i) =>
+          c.getImageData((i % N) * side, Math.floor(i / N) * side, side, side).data);
+        onReady(pixels.map((tile) => pixels.findIndex((other) => tile.every((v, k) => Math.abs(v - other[k]) <= 2))));
+      } catch {} // without a canvas every tile simply keeps its own place
+    };
+    img.src = uri;
+  }
+
   function makeAssembly(rng, artwork) {
     const N = 3; // 3x3
     const total = N * N;
@@ -251,6 +277,8 @@
         let selected = -1;
         let done = false;
         const cells = [];
+        let looks = Array.from({ length: total }, (_, i) => i);
+        const fits = (piece, i) => looks[piece] === looks[i];
 
         function paint() {
           for (let i = 0; i < total; i += 1) {
@@ -260,12 +288,12 @@
             cell.style.backgroundImage = `url("${uri}")`;
             cell.style.backgroundSize = `${N * 100}% ${N * 100}%`;
             cell.style.backgroundPosition = `${(c / (N - 1)) * 100}% ${(r / (N - 1)) * 100}%`;
-            cell.classList.toggle("is-placed", piece === i);
+            cell.classList.toggle("is-placed", fits(piece, i));
             cell.classList.toggle("is-selected", i === selected);
           }
         }
         function check() {
-          if (order.every((v, i) => v === i)) {
+          if (order.every(fits)) {
             done = true;
             grid.classList.add("is-complete");
             onSolved();
@@ -290,6 +318,12 @@
         }
         root.appendChild(grid);
         paint();
+        // Sized, because Firefox will not draw an SVG that has no width and height of its own.
+        tileLooks(window.BloomArt.dataUri(artwork.svg.replace("<svg ", '<svg width="180" height="180" ')), N, (found) => {
+          if (done) return;
+          looks = found;
+          paint();
+        });
       }
     };
   }
@@ -1571,6 +1605,8 @@
     const forms = shuffle(rng, SHAPE_FIT_FORMS).slice(0, pieceCount);
     const colors = shuffle(rng, PALETTE.concat(PALETTE)).slice(0, pieceCount);
     const pieces = forms.map((shape, index) => ({ id: `piece-${index}`, shape, color: colors[index], rotation: int(rng, 4) * 45 }));
+    // A square turned 45 degrees is a diamond, and the other way round.
+    pieces.forEach((piece) => { if (piece.shape === "square" || piece.shape === "diamond") piece.rotation = 0; });
     const positions = shuffle(rng, SHAPE_FIT_POSITIONS).slice(0, pieceCount);
     const slots = shuffle(rng, pieces.map((piece, index) => ({ pieceId: piece.id, x: positions[index].x, y: positions[index].y })));
     const model = { difficulty, pieces: shuffle(rng, pieces), slots };

@@ -3,7 +3,7 @@
 // Offline-first: Bloom should open and play with no network (a calm ritual must
 // be reliable). The whole app is a small static shell + deterministic puzzles, so
 // we precache everything and serve cache-first.
-const CACHE = "bloom-v30";
+const CACHE = "bloom-v31";
 const SHELL = [
   "/",
   "/index.html",
@@ -22,7 +22,8 @@ const SHELL = [
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // "reload" skips the browser's own cache, or a new version could store the old files for good.
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((url) => new Request(url, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (e) => {

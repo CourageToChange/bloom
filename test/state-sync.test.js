@@ -80,7 +80,7 @@ test("a single device saves and invalid fields remain sanitized after merging", 
   assert.deepEqual(fixture.request("get").state, saved.state);
 });
 
-async function client({ owner, progress = {}, archive = {}, backup, restore, put } = {}) {
+async function client({ owner, progress = {}, archive = {}, backup, restore, put, stored } = {}) {
   const dom = new JSDOM(`<!doctype html><html><head><meta name="theme-color"></head><body>
     <div id="topDate"></div><main id="screen"></main>
     <button class="tab" data-tab="today"></button><button class="tab" data-tab="gallery"></button>
@@ -92,6 +92,7 @@ async function client({ owner, progress = {}, archive = {}, backup, restore, put
   window.localStorage.setItem("bloom.progress", JSON.stringify(progress));
   window.localStorage.setItem("bloom.archive", JSON.stringify(archive));
   if (backup) window.localStorage.setItem("bloom.savedState.new@example.com", JSON.stringify(backup));
+  for (const [name, value] of stored || []) window.localStorage.setItem(name, value);
   window.BloomAuth = { getMe: async () => ({ user: { email: "new@example.com", name: "New" }, enforced: true }) };
   window.BloomArt = { forDayKey: () => ({ id: "rose", title: "Rose", theme: "garden", svg: "<svg></svg>" }), dataUri: () => "data:image/svg+xml,ok" };
   let solve;
@@ -110,7 +111,7 @@ async function client({ owner, progress = {}, archive = {}, backup, restore, put
   };
   vm.runInContext(appSource, dom.getInternalVMContext());
   await new Promise((resolve) => setImmediate(resolve));
-  return { window, key, puts, solve: () => solve() };
+  return { window, context: dom.getInternalVMContext(), key, puts, solve: () => solve() };
 }
 
 test("failed restore for a different account clears visible state and cannot upload it", async () => {
@@ -167,5 +168,70 @@ test("final solve stores the gallery entry before the server push or Finish clic
   assert.equal(gallery[view.key].artId, "rose");
   assert.equal(JSON.parse(view.window.localStorage.getItem("bloom.progress"))[view.key], 3);
   assert.equal(view.puts.at(-1).archive[view.key].artId, "rose");
+  view.window.close();
+});
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const twoDays = () => ({ "2026-09-29": { date: "2026-09-29", title: "One" }, "2026-09-30": { date: "2026-09-30", title: "Two" } });
+const favouritesIn = (view) => Object.keys(JSON.parse(view.window.localStorage.getItem("bloom.favorites") || "{}")).sort();
+const heart = (view, index) => view.window.document.querySelectorAll('[aria-label="Add to favourites"]')[index].click();
+
+test("a second favourite tapped while the first is still saving is kept", async () => {
+  const waiting = [];
+  const view = await client({ owner: "new@example.com", archive: twoDays(),
+    restore: { ok: true, json: async () => ({ ok: true, state: { progress: {}, archive: twoDays() } }) },
+    put: (sent) => new Promise((resolve) => waiting.push(() => resolve({ ok: true, json: async () => ({ ok: true, state: sent }) }))) });
+  view.window.document.querySelector('[data-tab="gallery"]').click();
+  heart(view, 0);
+  heart(view, 0);
+  assert.equal(favouritesIn(view).length, 2);
+  while (waiting.length) { waiting.shift()(); await tick(); }
+  assert.deepEqual(favouritesIn(view), ["2026-09-29", "2026-09-30"]);
+  assert.equal(Object.keys(view.puts.at(-1).favorites).length, 2);
+  view.window.close();
+});
+
+test("a favourite and a setting changed while offline survive the next start", async () => {
+  const server = { ok: true, json: async () => ({ ok: true, state: { progress: {}, archive: twoDays(), favorites: {}, sensory: { dark: false } } }) };
+  const offline = await client({ owner: "new@example.com", archive: twoDays(), restore: server,
+    put: async () => { throw new Error("offline"); } });
+  offline.window.document.querySelector('[data-tab="gallery"]').click();
+  heart(offline, 0);
+  offline.window.document.querySelector('[data-tab="settings"]').click();
+  const dark = offline.window.document.querySelector('input[aria-label="Dark theme"]');
+  dark.checked = true;
+  dark.dispatchEvent(new offline.window.Event("change"));
+  await tick();
+  const stored = Object.entries(offline.window.localStorage);
+  offline.window.close();
+
+  const online = await client({ owner: "new@example.com", archive: twoDays(), restore: server, stored });
+  assert.deepEqual(favouritesIn(online), ["2026-09-30"]);
+  assert.equal(JSON.parse(online.window.localStorage.getItem("bloom.settings")).dark, true);
+  assert.deepEqual(Object.keys(online.puts.at(-1).favorites), ["2026-09-30"]);
+  online.window.close();
+});
+
+test("an app left open overnight shows the new day, and a set begun before midnight stays its own", async () => {
+  const view = await client({ owner: "new@example.com",
+    restore: { ok: true, json: async () => ({ ok: true, state: { progress: {}, archive: {} } }) } });
+  const { window } = view;
+  const nextDay = () => {
+    const now = window.Date.now();
+    vm.runInContext(`{ const Real = Date; Date = class extends Real { constructor(...a) { super(...(a.length ? a : [${now + 864e5}])); } }; }`, view.context);
+  };
+  window.localStorage.setItem("bloom.progress", JSON.stringify({ [view.key]: 2 }));
+  window.document.querySelector("#screen .btn").click();
+  const before = window.document.getElementById("topDate").textContent;
+  nextDay();
+  window.document.querySelectorAll(".depth-choice")[0].click(); // redraws the set in play
+  view.solve();
+  assert.deepEqual(Object.keys(JSON.parse(window.localStorage.getItem("bloom.archive"))), [view.key]);
+
+  Array.from(window.document.querySelectorAll(".btn")).find((b) => b.textContent === "Finish").click();
+  assert.match(window.document.getElementById("screen").textContent, /page is complete/);
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
+  assert.notEqual(window.document.getElementById("topDate").textContent, before);
+  assert.match(window.document.getElementById("screen").textContent, /Play today/);
   view.window.close();
 });
